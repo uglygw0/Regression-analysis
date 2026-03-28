@@ -130,7 +130,7 @@ function App() {
     try {
         const apiKey = "AIzaSyAMnvmeEYb2MI8kCz6j9AyPeKobA7dha0k".trim();
         const genAI_local = new GoogleGenerativeAI(apiKey);
-        const model = genAI_local.getGenerativeModel({ model: "gemini-1.5-flash" });
+        const model = genAI_local.getGenerativeModel({ model: "gemini-2.5-flash" });
         
         let analysisData = "";
         if (results.type === 'MLR') {
