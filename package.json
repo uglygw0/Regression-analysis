@@ -10,6 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@google/generative-ai": "^0.24.1",
     "chart.js": "^4.5.1",
     "lucide-react": "^1.6.0",
     "ml-logistic-regression": "^2.0.0",

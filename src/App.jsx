@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { GoogleGenerativeAI } from "@google/generative-ai";
 import * as XLSX from 'xlsx';
 import MLR from 'ml-regression-multivariate-linear';
 import LogisticRegression from 'ml-logistic-regression';
@@ -6,10 +7,13 @@ import { Matrix } from 'ml-matrix';
 import * as ss from 'simple-statistics';
 import { Chart as ChartJS, LinearScale, PointElement, LineElement, Tooltip, Legend, Title, CategoryScale } from 'chart.js';
 import { Scatter, Line } from 'react-chartjs-2';
-import { Upload, BarChart2, Activity, CheckSquare, Square, TrendingUp, Filter, Clock, AlertCircle } from 'lucide-react';
+import { Upload, BarChart2, Activity, CheckSquare, Square, TrendingUp, Filter, Clock, AlertCircle, Cpu, Sparkles } from 'lucide-react';
 import './index.css';
 
 ChartJS.register(LinearScale, PointElement, LineElement, Tooltip, Legend, Title, CategoryScale);
+
+// Initialize Gemini AI
+const genAI = new GoogleGenerativeAI("AIzaSyAMnvmeEYb2MI8kCz6j9AyPeKobA7dha0k");
 
 function App() {
   const [analysisType, setAnalysisType] = useState('MLR'); // 'MLR', 'LOGISTIC', 'TIME_SERIES'
@@ -21,6 +25,11 @@ function App() {
   const [trainRatio, setTrainRatio] = useState(66);
   const [results, setResults] = useState(null);
   const [filename, setFilename] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [predictionInputs, setPredictionInputs] = useState({});
+  const [predictionResult, setPredictionResult] = useState(null);
+  const [aiReport, setAiReport] = useState('');
+  const [isAiLoading, setIsAiLoading] = useState(false);
 
   const handleFileUpload = (e) => {
     const file = e.target.files[0];
@@ -88,22 +97,109 @@ function App() {
       return;
     }
 
-    try {
-        if (analysisType === 'MLR') {
-            runMLR();
-        } else if (analysisType === 'LOGISTIC') {
-            runLogistic();
-        } else if (analysisType === 'TIME_SERIES') {
-            runTimeSeries();
+    setIsLoading(true);
+    setResults(null);
+    setPredictionResult(null);
+    setPredictionInputs({});
+
+    // Small timeout for visual feedback
+    setTimeout(() => {
+        try {
+            setAiReport(''); // Reset AI report on new analysis
+            if (analysisType === 'MLR') {
+                runMLR();
+            } else if (analysisType === 'LOGISTIC') {
+                runLogistic();
+            } else if (analysisType === 'TIME_SERIES') {
+                runTimeSeries();
+            }
+        } catch (e) {
+            console.error(e);
+            alert("분석 중 오류가 발생했습니다: " + e.message);
+        } finally {
+            setIsLoading(false);
         }
+    }, 500);
+  };
+
+  const generateAIInsight = async () => {
+    if (!results) return;
+    setIsAiLoading(true);
+    setAiReport('');
+    
+    try {
+        const apiKey = "AIzaSyAMnvmeEYb2MI8kCz6j9AyPeKobA7dha0k".trim();
+        const genAI_local = new GoogleGenerativeAI(apiKey);
+        const model = genAI_local.getGenerativeModel({ model: "gemini-1.5-flash" });
+        
+        let analysisData = "";
+        if (results.type === 'MLR') {
+            analysisData = `
+                분석 유형: 다중 회귀 분석 (MLR)
+                종속 변수(Y): ${selectedY}
+                독립 변수(X): ${selectedX.join(', ')}
+                결정계수(R²): Train ${(results.r2_train * 100).toFixed(1)}%, Test ${(results.r2_test * 100).toFixed(1)}%
+                변수 영향력: ${results.importance.map(i => `${i.name}: ${i.coefficient.toFixed(4)}`).join(', ')}
+            `;
+        } else if (results.type === 'LOGISTIC') {
+            analysisData = `
+                분석 유형: 로지스틱 회귀 분석
+                대상 범주: 0(${results.classNames[0]}), 1(${results.classNames[1]})
+                예측 정확도: Train ${(results.trainAccuracy * 100).toFixed(1)}%, Test ${(results.testAccuracy * 100).toFixed(1)}%
+                모델 해석: ${results.interpretation}
+            `;
+        } else if (results.type === 'TIME_SERIES') {
+            analysisData = `
+                분석 유형: 시계열 추세 분석 (Time Series Trend)
+                대상 변수: ${selectedY}
+                추세 기울기(Slope): ${results.trendLine.m.toFixed(4)}
+                결정계수(R²): ${( (results.r2 || 0) * 100).toFixed(1)}%
+            `;
+        }
+
+        const prompt = `
+            당신은 데이터 분석 전문가이자 디지털 웰니스 서비스 기획자입니다.
+            다음의 통계 분석 결과를 바탕으로 전문적이고 통찰력 있는 분석 보고서를 작성해 주세요.
+            
+            분석 결과:
+            ${analysisData}
+            
+            보고서 포함 내용:
+            1. 현재 데이터의 통계적 의미 (한국어로 전문적인 용어 사용)
+            2. 디지털 웰니스 서비스 관점에서의 해석 및 인사이트
+            3. 미래 예측 결과에 기반한 추천 조치 또는 비즈니스 전략
+            
+            태도: 신뢰감 있고 설득력 있게 작성해 주세요. 마크다운 형식을 사용하세요.
+        `;
+
+        const result = await model.generateContent(prompt);
+        const response = await result.response;
+        const text = response.text();
+        
+        setAiReport(text);
     } catch (e) {
-        console.error(e);
-        alert("분석 중 오류가 발생했습니다: " + e.message);
+        console.error("Gemini API Error:", e);
+        setAiReport(`분석 리포트 생성 중 오류가 발생했습니다: ${e.message || '알 수 없는 오류'}.\n\n인터넷 연결을 확인하거나 잠시 후 다시 시도해 주세요.`);
+    } finally {
+        setIsAiLoading(false);
     }
+  };
+  const getSeededRandom = (seed) => {
+    const x = Math.sin(seed++) * 10000;
+    return x - Math.floor(x);
+  };
+
+  const shuffleWithSeed = (array, seed) => {
+    const shuffled = [...array];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(getSeededRandom(seed + i) * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    return shuffled;
   };
 
   const runMLR = () => {
-    const validData = data.filter(r => {
+    const numericData = data.filter(r => {
       const strValY = String(r[selectedY] !== undefined ? r[selectedY] : '').replace(/,/g, '').trim();
       if (strValY === '' || isNaN(Number(strValY))) return false;
       for (let xCol of selectedX) {
@@ -116,26 +212,45 @@ function App() {
       return { xRaw: xArr, y: Number(String(r[selectedY]).replace(/,/g, '').trim()) };
     });
 
-    if (validData.length < selectedX.length + 2) {
+    if (numericData.length < selectedX.length + 2) {
       alert("유효한 숫자형 데이터가 부족합니다.");
       return;
     }
 
-    const shuffled = [...validData].sort(() => 0.5 - Math.random());
+    // Feature Scaling (Standardization: Z-score)
+    const scalingStats = selectedX.map((_, i) => {
+        const vals = numericData.map(d => d.xRaw[i]);
+        const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+        const std = Math.sqrt(vals.map(x => Math.pow(x - mean, 2)).reduce((a, b) => a + b, 0) / vals.length) || 1e-12;
+        return { mean, std };
+    });
+
+    const processedData = numericData.map(d => ({
+        ...d,
+        xScaled: d.xRaw.map((val, i) => (val - scalingStats[i].mean) / scalingStats[i].std)
+    }));
+
+    // Deterministic Shuffle
+    const shuffled = shuffleWithSeed(processedData, 12345);
     const trainSize = Math.floor(shuffled.length * (trainRatio / 100));
     const trainData = shuffled.slice(0, trainSize);
     const testData = shuffled.slice(trainSize);
 
-    const trainXMatrix = trainData.map(p => p.xRaw);
+    const trainXMatrix = trainData.map(p => p.xScaled);
     const trainYMatrix = trainData.map(p => [p.y]);
 
     const mlr = new MLR(trainXMatrix, trainYMatrix, { intercept: true });
-    const mlrJson = mlr.toJSON();
-    const modelWeights = mlrJson.weights.map(w => Array.isArray(w) ? w[0] : w);
+    const weights = mlr.toJSON().weights.flat();
 
-    const predict = (xArr) => mlr.predict([xArr])[0];
+    const predict = (xRaw) => {
+        const xScaled = xRaw.map((val, i) => (val - scalingStats[i].mean) / scalingStats[i].std);
+        const result = mlr.predict([xScaled]);
+        // ml-regression-multivariate-linear result is [[y1, y2...]]
+        return Number(result[0][0]);
+    };
+
     const evaluate = (dataset) => {
-        if (dataset.length === 0) return { r2: 0, adjR2: 0 };
+        if (dataset.length === 0) return { r2: 0 };
         const dMeanY = dataset.reduce((sum, p) => sum + p.y, 0) / dataset.length;
         let sse = 0, sst = 0;
         dataset.forEach(p => {
@@ -143,44 +258,57 @@ function App() {
           sse += Math.pow(p.y - predY, 2);
           sst += Math.pow(p.y - dMeanY, 2);
         });
-        
-        // Handle constant Y or perfect fits with floating point awareness
-        if (sst < 1e-12) return { r2: sse < 1e-12 ? 1 : 0, adjR2: sse < 1e-12 ? 1 : 0 };
-        
-        const r2 = Math.max(0, Math.min(1, 1 - (sse / sst)));
-        let adjR2 = r2;
-        if (dataset.length > selectedX.length + 1) {
-          adjR2 = 1 - ((1 - r2) * (dataset.length - 1)) / (dataset.length - selectedX.length - 1);
-        }
-        return { r2, adjR2 };
+        if (sst < 1e-12) return { r2: sse < 1e-12 ? 1 : 0 };
+        return { r2: Math.max(0, Math.min(1, 1 - (sse / sst))) };
     };
 
-    const duplicateWarning = selectedX.includes(selectedY) ? "경고: 종속변수(Y)가 독립변수(X) 리스트에도 포함되어 있습니다. 이는 항상 100%의 상관관계를 만들며 분석 결과의 의미를 퇴색시킵니다." : null;
+    const duplicateWarning = selectedX.includes(selectedY) ? "경고: 종속변수(Y)가 독립변수(X) 리스트에도 포함되어 있습니다." : null;
     
-    // Check for near-zero coefficients that might indicate collinearity or useless variables
-    const zeroCoeffs = modelWeights.slice(0, selectedX.length).filter(w => Math.abs(w) < 1e-8);
-    const collinearityWarning = (zeroCoeffs.length > 0 && selectedX.length > 1) ? "알림: 일부 변수의 계수가 0에 가깝습니다. 이는 선택한 독립변수들끼리 서로 너무 비슷하거나(다중공선성), 해당 변수가 예측에 전혀 도움이 되지 않음을 나타낼 수 있습니다." : null;
+    // Sort features by absolute standardized coefficient to show importance
+    const importance = selectedX.map((name, i) => ({
+        name,
+        coefficient: weights[i],
+        absCoeff: Math.abs(weights[i])
+    })).sort((a, b) => b.absCoeff - a.absCoeff);
 
     setResults({
         type: 'MLR',
-        equation: buildMLREquation(modelWeights),
-        train: evaluate(trainData),
-        test: evaluate(testData),
+        equation: buildMLREquation(weights, scalingStats),
         trainPoints: trainData.map(d => ({ predY: predict(d.xRaw), actualY: d.y })),
         testPoints: testData.map(d => ({ predY: predict(d.xRaw), actualY: d.y })),
-        warnings: [duplicateWarning, collinearityWarning].filter(Boolean),
-        interpretation: "계수가 양수(+)이면 독립변수가 증가할 때 종속변수도 증가함을 의미합니다. 결정계수(R²)가 100%에 가깝다면 모델이 데이터를 완벽하게 설명하지만, X와 Y에 동일한 변수가 들어갔거나 데이터가 부족하여 과적합(Overfitting) 되었을 가능성이 높습니다."
+        r2_train: evaluate(trainData).r2,
+        r2_test: evaluate(testData).r2,
+        importance,
+        warnings: [duplicateWarning].filter(Boolean),
+        scalingStats,
+        predictFn: predict,
+        interpretation: "계수가 양수(+)이면 해당 변수가 증가할 때 결과값도 증가함을 의미하며, 음수(-)이면 반대를 의미합니다. 계수의 절대값이 클수록 결과에 미치는 영향력이 큽니다."
     });
   };
 
-  const buildMLREquation = (weights) => {
-    let eqStr = "Y = ";
+  const buildMLREquation = (weights, stats) => {
+    // We show the equation in terms of RAW variables to be user-friendly, 
+    // but the weights are for SCALED variables. Let's convert back to raw coefficients:
+    // Y = w_0 * (x_0 - m_0)/s_0 + ... + intercept
+    // Y = (w_0/s_0)*x_0 + ... + (intercept - w_0*m_0/s_0 - ...)
+    let intercept = weights[weights.length - 1];
+    const rawCoeffs = [];
     for (let i = 0; i < selectedX.length; i++) {
-        eqStr += `${weights[i].toFixed(4)}(${selectedX[i]}) + `;
+        const w = weights[i];
+        const s = stats[i].std;
+        const m = stats[i].mean;
+        rawCoeffs.push(w / s);
+        intercept -= (w * m / s);
     }
-    eqStr += weights[selectedX.length].toFixed(4);
+
+    let eqStr = `${selectedY} = `;
+    rawCoeffs.forEach((c, i) => {
+        eqStr += `${c.toFixed(3)}*(${selectedX[i]}) ${i < rawCoeffs.length - 1 ? '+ ' : ''}`;
+    });
+    eqStr += `${intercept >= 0 ? '+ ' : '- '}${Math.abs(intercept).toFixed(3)}`;
     return eqStr;
   };
+
 
   const runLogistic = () => {
     const classMap = new Map();
@@ -197,7 +325,7 @@ function App() {
     const class0 = sortedClasses[1][0];
     const class1 = sortedClasses[0][0];
 
-    const validData = data.filter(r => {
+    const numericData = data.filter(r => {
         const val = String(r[selectedY] ?? '');
         if (val !== class0 && val !== class1) return false;
         for (let xCol of selectedX) {
@@ -210,24 +338,41 @@ function App() {
         y: String(r[selectedY]) === class1 ? 1 : 0
     }));
 
-    if (validData.length < 5) {
+    if (numericData.length < 5) {
         alert("데이터가 너무 부족합니다.");
         return;
     }
 
-    const shuffled = [...validData].sort(() => 0.5 - Math.random());
+    // Scaling for Logistic Regression (Converges much better)
+    const scalingStats = selectedX.map((_, i) => {
+        const vals = numericData.map(d => d.xRaw[i]);
+        const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+        const std = Math.sqrt(vals.map(x => Math.pow(x - mean, 2)).reduce((a, b) => a + b, 0) / vals.length) || 1e-12;
+        return { mean, std };
+    });
+
+    const processedData = numericData.map(d => ({
+        ...d,
+        xScaled: d.xRaw.map((val, i) => (val - scalingStats[i].mean) / scalingStats[i].std)
+    }));
+
+    const shuffled = shuffleWithSeed(processedData, 54321);
     const trainSize = Math.floor(shuffled.length * (trainRatio / 100));
     const trainData = shuffled.slice(0, trainSize);
     const testData = shuffled.slice(trainSize);
 
-    const logreg = new LogisticRegression({ numSteps: 1000, learningRate: 0.1 });
-    const X_train = new Matrix(trainData.map(d => d.xRaw));
+    // LogisticRegression library usually expects Matrix and ColumnVector
+    const logreg = new LogisticRegression({ numSteps: 1500, learningRate: 0.1 });
+    const X_train = new Matrix(trainData.map(d => d.xScaled));
     const Y_train = Matrix.columnVector(trainData.map(d => d.y));
+    
+    // Check for weight initialization or library specific handling if needed
     logreg.train(X_train, Y_train);
 
-    const predict = (xArr) => {
-        const result = logreg.predict(new Matrix([xArr]));
-        return result[0];
+    const predict = (xRaw) => {
+        const xScaled = xRaw.map((val, i) => (val - scalingStats[i].mean) / scalingStats[i].std);
+        const result = logreg.predict(new Matrix([xScaled]));
+        return Number(result[0]); // Returns class 0 or 1 as number
     };
 
     const getAccuracy = (ds) => {
@@ -243,7 +388,9 @@ function App() {
         testAccuracy: getAccuracy(testData),
         trainPoints: trainData.map((d, i) => ({ id: i, pred: predict(d.xRaw), actual: d.y })),
         testPoints: testData.map((d, i) => ({ id: i, pred: predict(d.xRaw), actual: d.y })),
-        interpretation: `예측하려는 두 범주는 '${class0}'(0)와 '${class1}'(1)입니다. 분류 정확도가 높을수록 모델이 두 그룹을 잘 구분하고 있음을 의미합니다.`
+        predictFn: predict,
+        scalingStats,
+        interpretation: `예측하려는 두 범주는 '${class0}'(0)와 '${class1}'(1)이며, ${class1}을(를) 더 긍정적인 결과(1)로 정의하여 분석했습니다.`
     });
   };
 
@@ -270,11 +417,13 @@ function App() {
         forecast.push({ x: lastIdx + i, y: f(lastIdx + i) });
     }
 
+    const r2 = ss.rSquared(validData.map(d => [d.x, d.y]), f);
     setResults({
         type: 'TIME_SERIES',
         trendLine: { m: regressionLine.m, b: regressionLine.b },
         points: validData,
         forecast: forecast,
+        r2: r2,
         interpretation: `데이터가 시간이 지남에 따라 어떻게 변하는지 보여줍니다. 기울기(${regressionLine.m.toFixed(4)})가 0보다 크면 상향 곡선을 그리며 성장하는 추세임을 알 수 있습니다.`
     });
   };
@@ -282,10 +431,13 @@ function App() {
   const getChartData = () => {
     if (!results) return null;
     if (results.type === 'MLR') {
-        const allPoints = [...results.trainPoints, ...results.testPoints];
+        const allPoints = [...results.trainPoints, ...results.testPoints].filter(p => !isNaN(p.predY) && !isNaN(p.actualY));
+        if (allPoints.length === 0) return { datasets: [] };
+        
         const minVal = Math.min(...allPoints.map(p => Math.min(p.predY, p.actualY)));
         const maxVal = Math.max(...allPoints.map(p => Math.max(p.predY, p.actualY)));
-        const pad = (maxVal - minVal) * 0.05;
+        const range = maxVal - minVal;
+        const pad = range > 0 ? range * 0.1 : 1;
         const perfectLine = [{ x: minVal - pad, y: minVal - pad }, { x: maxVal + pad, y: maxVal + pad }];
 
         return {
@@ -407,15 +559,15 @@ function App() {
                   <>
                     <div className="metric-card equation">
                         <h3>학습된 관계식 (Equation)</h3>
-                        <div className="value" style={{fontSize: '1.1rem'}}>{results.equation}</div>
+                        <div className="value" style={{fontSize: '0.9rem', wordBreak: 'break-all'}}>{results.equation}</div>
                     </div>
                     <div className="metric-card">
-                        <h3>학습 세트 정확도</h3>
-                        <div className="value">{(results.train.r2 * 100).toFixed(1)}%</div>
+                        <h3>학습 세트 결정계수 (R²)</h3>
+                        <div className="value">{(results.r2_train * 100).toFixed(1)}%</div>
                     </div>
                     <div className="metric-card">
-                        <h3>평가 세트 정확도</h3>
-                        <div className="value">{(results.test.r2 * 100).toFixed(1)}%</div>
+                        <h3>평가 세트 결정계수 (R²)</h3>
+                        <div className="value">{(results.r2_test * 100).toFixed(1)}%</div>
                     </div>
                   </>
                 )}
@@ -463,6 +615,35 @@ function App() {
                 <p style={{ margin: 0, fontSize: '1rem', lineHeight: 1.7, color: '#334155' }}>{results.interpretation}</p>
               </div>
 
+              {results.importance && (
+                <div style={{ marginBottom: '2.5rem' }}>
+                    <h3 style={{ fontSize: '1.1rem', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <BarChart2 size={20} color="var(--primary)" /> 변수별 영향력 (Importance)
+                    </h3>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        {results.importance.map((item, idx) => (
+                            <div key={item.name} style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
+                                <div style={{ minWidth: '120px', fontSize: '0.9rem', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.name}</div>
+                                <div style={{ flex: 1, height: '8px', background: '#F1F5F9', borderRadius: '4px', position: 'relative' }}>
+                                    <div style={{ 
+                                        position: 'absolute', 
+                                        left: '0', 
+                                        width: `${Math.min(100, (item.absCoeff / results.importance[0].absCoeff) * 100)}%`, 
+                                        height: '100%', 
+                                        background: item.coefficient > 0 ? 'linear-gradient(to right, #4F46E5, #818CF8)' : 'linear-gradient(to right, #EF4444, #F87171)',
+                                        borderRadius: '4px'
+                                    }} />
+                                </div>
+                                <div style={{ minWidth: '60px', fontSize: '0.85rem', textAlign: 'right', fontWeight: 700, color: item.coefficient > 0 ? '#4F46E5' : '#EF4444' }}>
+                                    {item.coefficient > 0 ? '+' : ''}{item.coefficient.toFixed(3)}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                    <p style={{ fontSize: '0.8rem', color: 'var(--text-light)', marginTop: '12px' }}>* 표준화된 계수(Standardized Coefficients) 기준입니다. 절대값이 클수록 영향력이 큽니다.</p>
+                </div>
+              )}
+
               <div className="chart-container">
                 <div className="chart-title" style={{ marginBottom: '2rem' }}>
                     {results.type === 'MLR' ? '회귀 분석 성능 (예측 vs 실제)' : 
@@ -479,9 +660,25 @@ function App() {
                         <Scatter data={getChartData()} options={{ 
                             responsive: true, 
                             maintainAspectRatio: false,
-                            plugins: { legend: { position: 'bottom' } },
+                            plugins: { 
+                                legend: { position: 'bottom' },
+                                tooltip: {
+                                    callbacks: {
+                                        label: (context) => {
+                                            if (results.type === 'MLR') {
+                                                return `예측: ${context.parsed.x.toFixed(2)}, 실제: ${context.parsed.y.toFixed(2)}`;
+                                            }
+                                            return context.label;
+                                        }
+                                    }
+                                }
+                            },
                             scales: {
+                                x: {
+                                    title: { display: true, text: results.type === 'MLR' ? '예측값 (Predicted)' : '인덱스' }
+                                },
                                 y: { 
+                                    title: { display: true, text: results.type === 'MLR' ? '실제값 (Actual)' : '데이터' },
                                     beginAtZero: results.type === 'LOGISTIC',
                                     ticks: results.type === 'LOGISTIC' ? {
                                         stepSize: 1,
@@ -497,10 +694,92 @@ function App() {
                     )}
                 </div>
               </div>
+
+              {/* AI Insight Section */}
+              <div className="ai-insight-panel">
+                <div className="ai-header">
+                  <Cpu size={28} />
+                  <h3>AI 심층 분석 리포트</h3>
+                  {isAiLoading && <Sparkles size={20} className="animate-pulse" />}
+                </div>
+
+                {!aiReport && !isAiLoading ? (
+                  <div style={{ textAlign: 'center', padding: '20px 0' }}>
+                    <button className="btn-ai" onClick={generateAIInsight}>
+                      <Sparkles size={18} /> AI 분석 시작하기
+                    </button>
+                    <p style={{ margin: 0, opacity: 0.8, fontSize: '0.9rem' }}>
+                      회귀 결과를 바탕으로 AI 시니어 전문가가 심층 인사이트를 도출합니다.
+                    </p>
+                  </div>
+                ) : isAiLoading ? (
+                  <div className="ai-content">
+                    데이터 패턴을 다각도로 분석 중입니다...
+                    <span className="typing-cursor"></span>
+                  </div>
+                ) : (
+                  <div className="ai-content fade-in">
+                    {aiReport}
+                  </div>
+                )}
+              </div>
+
+              {results.predictFn && (
+                  <div className="panel simulator" style={{ marginTop: '2.5rem' }}>
+                    <div className="simulator-header">
+                        <h3><Activity size={18} /> 실시간 예측 시뮬레이터</h3>
+                        <p>학습된 모델을 사용하여 새로운 데이터의 결과를 예측해 보세요.</p>
+                    </div>
+                    
+                    <div className="simulator-grid">
+                        <div className="input-fields">
+                            {selectedX.map((col, idx) => (
+                                <div key={col} className="form-group sm">
+                                    <label title={col}>{col} 값 입력</label>
+                                    <input 
+                                        type="number" 
+                                        placeholder={`${results.scalingStats[idx].mean.toFixed(2)} (평균값)`}
+                                        value={predictionInputs[col] || ''} 
+                                        onChange={e => setPredictionInputs({...predictionInputs, [col]: e.target.value})}
+                                    />
+                                </div>
+                            ))}
+                            <button className="btn-primary" onClick={() => {
+                                const inputs = selectedX.map(col => Number(predictionInputs[col] || results.scalingStats[selectedX.indexOf(col)].mean));
+                                setPredictionResult(results.predictFn(inputs));
+                            }}>예측하기</button>
+                        </div>
+                        
+                        <div className="simulator-box">
+                            <div className="box-label">예측 결과 ({selectedY})</div>
+                            <div className="box-value">
+                                {predictionResult !== null ? (
+                                    results.type === 'LOGISTIC' ? (
+                                        <div style={{color: 'var(--primary)'}}>
+                                            {predictionResult === 1 ? results.classNames[1] : results.classNames[0]}
+                                        </div>
+                                    ) : (
+                                        <div style={{color: 'var(--primary)'}}>{predictionResult.toFixed(4)}</div>
+                                    )
+                                ) : (
+                                    <div style={{color: '#94A3B8', fontSize: '1rem'}}>값을 입력하고 버튼을 누르세요</div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                  </div>
+              )}
             </>
           )}
         </main>
       </div>
+
+      {isLoading && (
+        <div className="loading-overlay">
+          <div className="spinner"></div>
+          <p>데이터 분석 중...</p>
+        </div>
+      )}
     </div>
   );
 }
