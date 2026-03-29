@@ -35,6 +35,7 @@ function App() {
   const [isRawAiLoading, setIsRawAiLoading] = useState(false);
   const [isPersonalAiLoading, setIsPersonalAiLoading] = useState(false);
   const [loadingMessage, setLoadingMessage] = useState('데이터 분석 중...');
+  const [tokenUsage, setTokenUsage] = useState(null);
 
   const handleFileUpload = (e) => {
     const file = e.target.files[0];
@@ -137,18 +138,14 @@ function App() {
     try {
       const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
       const genAI_local = new GoogleGenerativeAI(apiKey);
-      const model = genAI_local.getGenerativeModel({ model: "gemini-3-flash-preview" });
-      let analysisData = "";
-      if (results.type === 'MLR') {
-        analysisData = `[연령/점수 다중회귀] R²: ${(results.r2_test * 100).toFixed(1)}%, 주요변수: ${results.importance.slice(0, 3).map(i => `${i.name}`).join(', ')}`;
-      } else if (results.type === 'LOGISTIC') {
-        analysisData = `[위험군 분류] 정확도: ${(results.testAccuracy * 100).toFixed(1)}%, 분석대상: ${results.classNames[0]} vs ${results.classNames[1]}`;
-      } else if (results.type === 'TIME_SERIES') {
-        analysisData = `[시계열 추세] 기울기: ${results.trendLine.m.toFixed(4)}, R²: ${((results.r2 || 0) * 100).toFixed(1)}%`;
-      }
-      const prompt = `프로젝트 통계 결과를 핵심적으로 분석해 주세요.\n분석 정보: ${analysisData}\n구성: 1.[한줄 요약] 2.[핵심 통계 해석] 3.[전략 제언]. 불필요한 미사여구 없이 아주 간결한 전문가 어조로 작성하세요.`;
+      const model = genAI_local.getGenerativeModel({ model: import.meta.env.VITE_GEMINI_MODEL || "gemini-2.5-flash" });
+      const analysisData = JSON.stringify(results.importance || results.equation || results.type);
+      const prompt = `[통계데이터: ${analysisData}] 위 데이터를 보고 '인지저하 여부'와 '나이대별 조언'을 60자 이내로 딱 한줄만 쓰세요. 부가설명 금지.`;
       const result = await model.generateContent(prompt);
       setAiReport(result.response.text());
+      if (result.response.usageMetadata) {
+        setTokenUsage(result.response.usageMetadata);
+      }
     } catch {
       setAiReport("분석 중 오류가 발생했습니다.");
     } finally {
@@ -163,19 +160,14 @@ function App() {
     try {
       const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
       const genAI_local = new GoogleGenerativeAI(apiKey);
-      const model = genAI_local.getGenerativeModel({ model: "gemini-3-flash-preview" });
-      let context = `예측된 결과 수치: ${predictionResult.toFixed(3)}\n`;
-      selectedX.forEach((col, idx) => {
-        const val = predictionInputs[col];
-        const stats = results.scalingStats ? results.scalingStats[idx] : null;
-        if (stats) {
-          const diffFromMean = ((val - stats.mean) / (stats.std || 1)).toFixed(2);
-          context += `- ${col}: ${val} (평균 대비 ${diffFromMean} 표준편차)\n`;
-        }
-      });
-      const prompt = `당신은 시니어 웰니스 전문가입니다. 다음 개인 데이터(수치: ${predictionResult.toFixed(2)})를 바탕으로 분석해 주세요.\n${context}\n요청사항: 1.[인지 능력 상황 및 감소 분석] 2.[비슷한 지표/상관관계] 3.[맞춤형 가이드 2가지] 4.[한줄 요약]. 신뢰감 있는 전문가 어투로 간결하게 요약해서 작성하세요.`;
+      const model = genAI_local.getGenerativeModel({ model: import.meta.env.VITE_GEMINI_MODEL || "gemini-2.5-flash" });
+      const context = JSON.stringify({ inputs: predictionInputs, prediction: predictionResult });
+      const prompt = `[개인데이터: ${context}] 판정: 1. 인지저하(확실/의심/정상) 2. 조언(나이가 젊다면 괜찮음, 고령이면 정밀검사). 단답형으로 아주 짧게 답변하세요.`;
       const result = await model.generateContent(prompt);
       setPersonalAiReport(result.response.text());
+      if (result.response.usageMetadata) {
+        setTokenUsage(result.response.usageMetadata);
+      }
     } catch {
       setPersonalAiReport("오류가 발생했습니다.");
     } finally {
@@ -196,40 +188,27 @@ function App() {
     try {
       const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
       const genAI_local = new GoogleGenerativeAI(apiKey);
-      const model = genAI_local.getGenerativeModel({ model: "gemini-3-flash-preview" });
+      const model = genAI_local.getGenerativeModel({ model: import.meta.env.VITE_GEMINI_MODEL || "gemini-2.5-flash" });
 
-      // 정교한 데이터 정제: 의미 있는 컬럼만 골라내고 전송량 최적화
-      const validCols = columns.filter(col => {
-        return data.slice(0, 20).some(row => {
-          const val = row[col];
-          return val !== undefined && val !== null && String(val).trim() !== '';
-        });
-      }).slice(0, 15); // 최대 15개 핵심 컬럼으로 제한
-
-      const sample = data.slice(0, 15).map(r => {
+      // 정교한 데이터 정제: 핵심 5개 샘플로 대폭 축소 (토큰 절약)
+      const validCols = columns.slice(0, 8); // 컬럼도 8개로 제한
+      const sample = data.slice(0, 5).map(r => {
         const row = {};
         validCols.forEach(col => row[col] = r[col]);
         return row;
       });
 
-      setLoadingMessage('AI 서버 연동 중: 시니어 웰니스 전문가가 파일을 읽고 분석 중입니다...');
+      setLoadingMessage('AI 정밀 분석 중... (토큰 최적화 적용)');
+      await new Promise(resolve => setTimeout(resolve, 2000)); // 의도적 지연으로 RPM 방지
 
-      const prompt = `당신은 시니어 웰니스 및 데이터 사이언스 전문가입니다. 업로드된 파일 '${filename}'(총 ${data.length}행)의 데이터를 정밀 분석해 주세요.
-
-[데이터 샘플 (핵심 변수 ${validCols.length}개 필터링)]
-${JSON.stringify(sample, null, 2)}
-
-요청 분석 내용:
-1. [지표 체계 해석]: 데이터의 각 컬럼이 시니어의 인지 건강이나 활력과 어떤 연관성이 있는지 전문가적 시각으로 해석.
-2. [핵심 관계 및 인사이트]: 데이터 내에서 발견되는 유의미한 패턴, 상관관계 및 예측 가능한 건강 지표 도출.
-3. [웰니스 등급 모델 제언]: 이 데이터를 기반으로 사용자의 건강 상태를 '활력 등급'으로 점수화하기 위한 알고리즘적 아이디어.
-4. [전략적 가이드라인]: 보험 연계나 시니어 맞춤형 서비스 개발을 위한 구체적인 데이터 활용 제언.
-
-전문적이고 구조화된 한국어 마크다운 리포트로 아주 상세하게 작성하세요.`;
+      const prompt = `데이터: ${JSON.stringify(sample)}\n분석: 1. 전반적 인지상태 2. 연령별 주의사항. 딱 두 항목만 아주 짧게 요약해서 한국어로 답변하세요.`;
 
       const result = await model.generateContent(prompt);
       setLoadingMessage('마지막 단계: 전문 리포트를 생성하고 있습니다...');
       setRawAiReport(result.response.text());
+      if (result.response.usageMetadata) {
+        setTokenUsage(result.response.usageMetadata);
+      }
     } catch (error) {
       console.error("Raw AI Error:", error);
       // Fallback for 404 / Model issues
@@ -846,6 +825,11 @@ ${JSON.stringify(sample, null, 2)}
                   <Cpu size={28} />
                   <h3>AI 심층 분석 리포트</h3>
                   {isAiLoading && <Sparkles size={20} className="animate-pulse" />}
+                  {tokenUsage && !isAiLoading && (
+                    <div className="token-tag">
+                      <Cpu size={12} /> {tokenUsage.totalTokenCount} tokens
+                    </div>
+                  )}
                 </div>
 
                 {!aiReport && !isAiLoading ? (

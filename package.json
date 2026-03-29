@@ -12,6 +12,7 @@
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
     "chart.js": "^4.5.1",
+    "dotenv": "^17.3.1",
     "lucide-react": "^1.6.0",
     "ml-logistic-regression": "^2.0.0",
     "ml-matrix": "^6.12.1",
